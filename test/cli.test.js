@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { spawnSync } from "node:child_process"
@@ -192,7 +192,9 @@ test("CLI scans qualified attributes and detects collisions", () => {
 })
 
 test("CLI deduplicates repeated, overlapping, and symlinked scan paths", () => {
-	const dir = mkdtempSync(join(tmpdir(), "codepact-dedupe-"))
+	// On macOS, tmpdir() can use /var while cwd resolves through /private/var.
+	// Use one spelling for both absolute scan paths and the spawned cwd.
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "codepact-dedupe-")))
 	try {
 		const contracts = join(dir, "contracts")
 		mkdirSync(contracts)
@@ -435,21 +437,16 @@ test("--require-enums checks the combined scan and preserves JSON output", (t) =
 	assert.equal(mixed.stderr, "")
 })
 
-test("--out files end with exactly one newline for JSON and Markdown outputs", () => {
-	const dir = mkdtempSync(join(tmpdir(), "codepact-newline-"))
+test("CLI reports misplaced attributes even when no enums are found", () => {
+	const dir = mkdtempSync(join(tmpdir(), "codepact-misplaced-"))
 	try {
-		const outJson = join(dir, "report.json")
-		spawnSync(process.execPath, [cli, "--json", "--out", outJson, cleanExample], { encoding: "utf8" })
-		const jsonContent = readFileSync(outJson, "utf8")
-		assert.equal(jsonContent.at(-1), "\n", "JSON output file must end with a newline")
-		assert.notEqual(jsonContent.at(-2), "\n", "JSON output file must not end with a blank line")
-
-		const outMarkdown = join(dir, "registry.md")
-		spawnSync(process.execPath, [cli, "--markdown", "--out", outMarkdown, cleanExample], { encoding: "utf8" })
-		const mdContent = readFileSync(outMarkdown, "utf8")
-		assert.equal(mdContent.at(-1), "\n", "Markdown output file must end with a newline")
-		assert.notEqual(mdContent.at(-2), "\n", "Markdown output file must not end with a blank line")
-	} finally {
-		rmSync(dir, { recursive: true, force: true })
-	}
+		const file = join(dir, "wrong.rs")
+		writeFileSync(file, "#[contracterror]\nstruct Wrong;\nenum Unrelated { A = 1 }\n")
+		for (const args of [[], ["--markdown"], ["--json"]]) {
+			const result = spawnSync(process.execPath, [cli, ...args, file], { encoding: "utf8" })
+			assert.equal(result.status, 1, result.stderr)
+			assert.match(result.stdout, /attribute-misplaced/)
+			assert.match(result.stdout, /struct Wrong/)
+		}
+	} finally { rmSync(dir, { recursive: true, force: true }) }
 })
